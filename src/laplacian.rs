@@ -1,17 +1,25 @@
-use crate::{Laplacian, LaplacianType};
+use crate::{Laplacian, LaplacianType, SpectralError, MAX_VERTICES};
 
 /// Build a Laplacian from a flat row-major transition matrix and a similarity kernel.
 ///
 /// `transitions` is n*n row-major. `similarity` is Fn(usize, usize) -> f64.
+/// Every product must be finite and not negative. The result is for the
+/// undirected graph with weights `(W + W^T) / 2`. A vertex with no weight has
+/// a zero row, so each one counts as its own component.
 pub fn build_laplacian<F>(
     transitions: &[f64],
     n: usize,
     similarity: F,
     laplacian_type: LaplacianType,
-) -> Laplacian
+) -> Result<Laplacian, SpectralError>
 where
     F: Fn(usize, usize) -> f64,
 {
+    if n > MAX_VERTICES || transitions.len() != n * n {
+        return Err(SpectralError::InvalidInput(
+            "transitions must be n x n, n <= MAX_VERTICES",
+        ));
+    }
     // W[i,j] = transitions[i,j] * similarity(i,j)
     let mut w = vec![0.0; n * n];
     for i in 0..n {
@@ -20,14 +28,10 @@ where
         }
     }
 
-    // Degree: D[i] = sum_j W[i,j]
-    let mut degree = vec![0.0; n];
-    for i in 0..n {
-        let mut sum = 0.0;
-        for j in 0..n {
-            sum += w[i * n + j];
-        }
-        degree[i] = sum;
+    if w.iter().any(|x| !(x.is_finite() && *x >= 0.0)) {
+        return Err(SpectralError::InvalidInput(
+            "weight is negative or not finite",
+        ));
     }
 
     // Symmetrize W: W_sym = (W + W^T) / 2
@@ -35,14 +39,18 @@ where
     let mut w_sym = vec![0.0; n * n];
     for i in 0..n {
         for j in 0..n {
-            w_sym[i * n + j] = (w[i * n + j] + w[j * n + i]) / 2.0;
+            w_sym[i * n + j] = w[i * n + j] / 2.0 + w[j * n + i] / 2.0;
         }
     }
 
-    // Recompute degree from symmetrized W
+    // Degree from symmetrized W
     let mut degree_sym = vec![0.0; n];
     for i in 0..n {
         degree_sym[i] = (0..n).map(|j| w_sym[i * n + j]).sum();
+    }
+
+    if degree_sym.iter().any(|d| !d.is_finite()) {
+        return Err(SpectralError::InvalidInput("degree overflows"));
     }
 
     let normalized = laplacian_type != LaplacianType::Unnormalized;
@@ -71,7 +79,7 @@ where
             let mut l = vec![0.0; n * n];
             for i in 0..n {
                 for j in 0..n {
-                    if i == j {
+                    if i == j && degree_sym[i] > 0.0 {
                         l[i * n + j] = 1.0 - d_inv_sqrt[i] * w_sym[i * n + j] * d_inv_sqrt[j];
                     } else {
                         l[i * n + j] = -d_inv_sqrt[i] * w_sym[i * n + j] * d_inv_sqrt[j];
@@ -89,7 +97,7 @@ where
             let mut l = vec![0.0; n * n];
             for i in 0..n {
                 for j in 0..n {
-                    if i == j {
+                    if i == j && degree_sym[i] > 0.0 {
                         l[i * n + j] = 1.0 - d_inv[i] * w_sym[i * n + j];
                     } else {
                         l[i * n + j] = -d_inv[i] * w_sym[i * n + j];
@@ -100,32 +108,54 @@ where
         }
     };
 
-    Laplacian {
+    Ok(Laplacian {
         matrix,
         degree: degree_sym,
         weights: w_sym,
         normalized,
         num_vertices: n,
-    }
+    })
 }
 
-/// Build Laplacian from a TensionGraph's adjacency, using unit similarity kernel.
+/// Build a Laplacian from a TensionGraph.
+///
+/// Each vertex's outgoing weights are first scaled to sum to 1 (transition
+/// probabilities), so only their proportions matter. Parallel edges add up.
 pub fn build_laplacian_from_graph<V, A>(
     graph: &crate::TensionGraph<V, A>,
     laplacian_type: LaplacianType,
-) -> Laplacian
+) -> Result<Laplacian, SpectralError>
 where
     V: std::clone::Clone + std::cmp::Eq + std::hash::Hash,
     A: Clone + Into<f64>,
 {
     let n = graph.vertex_count();
-    // Build adjacency matrix from graph edges
+    if n > MAX_VERTICES || graph.adjacency.len() != n {
+        return Err(SpectralError::InvalidInput(
+            "too many vertices, or adjacency does not match",
+        ));
+    }
     let mut transitions = vec![0.0; n * n];
     for (i, neighbors) in graph.adjacency.iter().enumerate() {
-        let total: f64 = neighbors.iter().map(|(_, w)| Clone::clone(w).into()).sum();
+        let weights: Vec<(usize, f64)> = neighbors
+            .iter()
+            .map(|(j, w)| (*j, Clone::clone(w).into()))
+            .collect();
+        if weights
+            .iter()
+            .any(|&(j, w)| j >= n || !(w.is_finite() && w >= 0.0))
+        {
+            return Err(SpectralError::InvalidInput(
+                "edge target or weight is not valid",
+            ));
+        }
+        let total: f64 = weights.iter().map(|(_, w)| w).sum();
+        if !total.is_finite() {
+            return Err(SpectralError::InvalidInput("edge weights overflow"));
+        }
         if total > 0.0 {
-            for &(j, ref w) in neighbors {
-                transitions[i * n + j] = Clone::clone(w).into() / total;
+            for (j, w) in weights {
+                transitions[i * n + j] += w / total;
             }
         }
     }

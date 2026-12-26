@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-pub mod laplacian;
-pub mod eigen;
 pub mod conservation;
+pub mod eigen;
+pub mod laplacian;
 pub mod tracker;
 
 // ── Core Types ──────────────────────────────────────────────────────────────
@@ -101,9 +101,9 @@ pub enum LaplacianType {
 
 #[derive(Debug, Clone)]
 pub struct Laplacian {
-    pub matrix: Vec<f64>,        // n*n row-major
-    pub degree: Vec<f64>,        // diagonal of D
-    pub weights: Vec<f64>,       // n*n row-major W
+    pub matrix: Vec<f64>,  // n*n row-major
+    pub degree: Vec<f64>,  // diagonal of D
+    pub weights: Vec<f64>, // n*n row-major W
     pub normalized: bool,
     pub num_vertices: usize,
 }

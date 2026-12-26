@@ -60,7 +60,11 @@ pub fn conservation_ratios(
 
 /// Detect anomalies: vertices where eigenvector component deviates significantly.
 /// Uses z-score based detection on the Fiedler vector (eigenvector 1, the second smallest).
-pub fn detect_anomalies<V, A>(graph: &TensionGraph<V, A>, eigen: &EigenDecomposition, threshold: f64) -> Vec<Anomaly>
+pub fn detect_anomalies<V, A>(
+    graph: &TensionGraph<V, A>,
+    eigen: &EigenDecomposition,
+    threshold: f64,
+) -> Vec<Anomaly>
 where
     V: Clone + Eq + Hash,
     A: Clone,
@@ -128,7 +132,11 @@ pub fn spectral_fingerprint(eigen: &EigenDecomposition) -> SpectralFingerprint {
     let emin = evals.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = evals.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let range = emax - emin;
-    let bin_width = if range > 1e-15 { range / n_bins as f64 } else { 1.0 };
+    let bin_width = if range > 1e-15 {
+        range / n_bins as f64
+    } else {
+        1.0
+    };
     let histogram: Vec<f64> = (0..n_bins)
         .map(|b| {
             evals
@@ -186,10 +194,7 @@ pub fn cheeger_constant(eigen: &EigenDecomposition) -> f64 {
 }
 
 /// Suggest corrections for detected anomalies.
-pub fn suggest_correction<V, A>(
-    graph: &TensionGraph<V, A>,
-    anomaly: &Anomaly,
-) -> Vec<Fix>
+pub fn suggest_correction<V, A>(graph: &TensionGraph<V, A>, anomaly: &Anomaly) -> Vec<Fix>
 where
     V: Clone + Eq + Hash,
     A: Clone + Into<f64>,
@@ -245,10 +250,7 @@ where
 }
 
 /// Full analysis pipeline: graph → Laplacian → eigendecomposition → report.
-pub fn analyze<V, A>(
-    graph: &TensionGraph<V, A>,
-    attribute_name: &str,
-) -> ConservationReport
+pub fn analyze<V, A>(graph: &TensionGraph<V, A>, attribute_name: &str) -> ConservationReport
 where
     V: Clone + Eq + Hash,
     A: Clone + Into<f64>,
@@ -271,7 +273,8 @@ where
     }
 
     // Build Laplacian from graph adjacency
-    let lap = crate::laplacian::build_laplacian_from_graph(graph, crate::LaplacianType::Unnormalized);
+    let lap =
+        crate::laplacian::build_laplacian_from_graph(graph, crate::LaplacianType::Unnormalized);
 
     // Full eigendecomposition
     let eigen = crate::eigen::eigendecompose(&lap);

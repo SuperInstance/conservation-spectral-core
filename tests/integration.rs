@@ -98,12 +98,7 @@ fn test_eigendecomposition() {
 
     // All eigenvalues should be non-negative (positive semidefinite)
     for (i, &ev) in eigen.eigenvalues.iter().enumerate() {
-        assert!(
-            ev >= -1e-8,
-            "Negative eigenvalue at index {}: {}",
-            i,
-            ev
-        );
+        assert!(ev >= -1e-8, "Negative eigenvalue at index {}: {}", i, ev);
     }
 }
 
@@ -209,11 +204,8 @@ fn test_tracker() {
     // Feed several "normal" observations
     for _ in 0..5 {
         let transitions = vec![
-            0.0, 0.5, 0.5, 0.0, 0.0,
-            0.3, 0.0, 0.4, 0.3, 0.0,
-            0.0, 0.5, 0.0, 0.3, 0.2,
-            0.4, 0.0, 0.3, 0.0, 0.3,
-            0.5, 0.0, 0.0, 0.3, 0.2,
+            0.0, 0.5, 0.5, 0.0, 0.0, 0.3, 0.0, 0.4, 0.3, 0.0, 0.0, 0.5, 0.0, 0.3, 0.2, 0.4, 0.0,
+            0.3, 0.0, 0.3, 0.5, 0.0, 0.0, 0.3, 0.2,
         ];
         tracker.feed(tracker::Observation {
             transitions,
@@ -235,11 +227,8 @@ fn test_tracker() {
     // Now feed a very different (degraded) observation
     // A nearly disconnected graph — conservation should degrade
     let bad_transitions = vec![
-        0.95, 0.05, 0.0, 0.0, 0.0,
-        0.0, 0.95, 0.05, 0.0, 0.0,
-        0.0, 0.0, 0.95, 0.05, 0.0,
-        0.0, 0.0, 0.0, 0.95, 0.05,
-        0.05, 0.0, 0.0, 0.0, 0.95,
+        0.95, 0.05, 0.0, 0.0, 0.0, 0.0, 0.95, 0.05, 0.0, 0.0, 0.0, 0.0, 0.95, 0.05, 0.0, 0.0, 0.0,
+        0.0, 0.95, 0.05, 0.05, 0.0, 0.0, 0.0, 0.95,
     ];
     tracker.feed(tracker::Observation {
         transitions: bad_transitions,
@@ -286,7 +275,8 @@ fn test_lanczos_returns_results() {
         assert!(
             ev >= -1e-6,
             "Lanczos eigenvalue {} = {} (should be >= 0)",
-            i, ev
+            i,
+            ev
         );
     }
 

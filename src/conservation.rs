@@ -1,83 +1,139 @@
 use crate::{
     Anomaly, AnomalyType, ConservationRatio, ConservationReport, EigenDecomposition, Fix,
-    SpectralFingerprint, TensionGraph,
+    Laplacian, SpectralError, SpectralFingerprint, TensionGraph,
 };
 use std::hash::Hash;
 
-/// Conservation ratio for an attribute along the k-th eigenvector.
-/// Measures variance of the gradient of the attribute projected onto the eigenvector.
-/// Low ratio = high conservation in this mode.
-pub fn conservation_ratio(eigen: &EigenDecomposition, attribute: &[f64], k: usize) -> f64 {
-    if k >= eigen.eigenvectors.len() {
-        return f64::INFINITY;
-    }
-    let phi = &eigen.eigenvectors[k];
-    let n = phi.len().min(attribute.len());
-
-    // Projection: p = phi * attribute
-    let _projection: f64 = (0..n).map(|i| phi[i] * attribute[i]).sum();
-
-    // Gradient: consecutive differences of (phi * projection contribution)
-    // We compute the "mode-weighted attribute": phi_i * attribute_i
-    let weighted: Vec<f64> = (0..n).map(|i| phi[i] * attribute[i]).collect();
-
-    if weighted.len() < 2 {
-        return 0.0;
-    }
-
-    let gradients: Vec<f64> = weighted.windows(2).map(|w| w[1] - w[0]).collect();
-    let gn = gradients.len() as f64;
-    if gn == 0.0 {
-        return 0.0;
-    }
-
-    let mean = gradients.iter().sum::<f64>() / gn;
-    let variance = gradients.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gn;
-
-    // Scale by eigenvalue (small eigenvalue = smooth mode, expect small gradients)
-    let lambda = eigen.eigenvalues.get(k).copied().unwrap_or(1.0);
-    if lambda.abs() < 1e-15 {
-        return variance;
-    }
-    variance / lambda.abs()
+/// True when eigenvalue `k` is repeated, so its eigenvector is not unique.
+fn repeated(eigen: &EigenDecomposition, k: usize) -> bool {
+    let e = &eigen.eigenvalues;
+    let scale = e.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+    let near = |j: usize| (e[j] - e[k]).abs() <= 1e-8 * scale;
+    // The last pair of a partial decomposition may repeat outside it.
+    (k > 0 && near(k - 1))
+        || (k + 1 < e.len() && near(k + 1))
+        || (k + 1 == e.len() && e.len() < eigen.num_vertices)
 }
 
-/// Batch conservation ratios for all eigenvectors.
+/// How much `f` varies along the edges: `sum w_ij (f_i - f_j)^2 / sum f_i^2`.
+/// 0 means `f` is constant on every connected component. `None` if `f` is zero.
+pub(crate) fn edge_variation(lap: &Laplacian, f: &[f64]) -> Option<f64> {
+    let n = lap.num_vertices;
+    let size = f.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if size == 0.0 {
+        return None;
+    }
+    let g: Vec<f64> = f.iter().map(|x| x / size).collect();
+    let mut energy = 0.0;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            energy += lap.weights[i * n + j] * (g[i] - g[j]).powi(2);
+        }
+    }
+    let out = energy / g.iter().map(|x| x * x).sum::<f64>();
+    out.is_finite().then_some(out)
+}
+
+pub(crate) fn check_attribute(lap: &Laplacian, attribute: &[f64]) -> Result<(), SpectralError> {
+    let n = lap.num_vertices;
+    if n == 0 || lap.weights.len() != n * n || attribute.len() != n {
+        return Err(SpectralError::InvalidInput(
+            "need one attribute value per vertex",
+        ));
+    }
+    if attribute.iter().any(|x| !x.is_finite()) {
+        return Err(SpectralError::InvalidInput("attribute value is not finite"));
+    }
+    Ok(())
+}
+
+/// Conservation ratio of an attribute in eigenmode `k`: with `f_i` = eigenvector
+/// component times attribute value, `sum w_ij (f_i - f_j)^2 / sum f_i^2`.
+/// Low means conserved along the edges. Renumbering vertices does not change it.
+///
+/// It is `NotKnown` when the eigenvalue is repeated (the eigenvector could be any
+/// mix) or when `f` is zero.
+pub fn conservation_ratio(
+    lap: &Laplacian,
+    eigen: &EigenDecomposition,
+    attribute: &[f64],
+    k: usize,
+) -> Result<f64, SpectralError> {
+    check_attribute(lap, attribute)?;
+    let phi = eigen
+        .eigenvectors
+        .get(k)
+        .filter(|v| v.len() == lap.num_vertices && k < eigen.eigenvalues.len())
+        .ok_or(SpectralError::InvalidInput(
+            "no such eigenvector for this graph",
+        ))?;
+    if repeated(eigen, k) {
+        return Err(SpectralError::NotKnown("repeated eigenvalue"));
+    }
+    let f: Vec<f64> = phi.iter().zip(attribute).map(|(p, a)| p * a).collect();
+    edge_variation(lap, &f).ok_or(SpectralError::NotKnown("mode-weighted attribute is zero"))
+}
+
+/// Ratios for all eigenvectors. Undefined ones are `None`.
 pub fn conservation_ratios(
+    lap: &Laplacian,
     eigen: &EigenDecomposition,
     attribute: &[f64],
     attribute_name: &str,
-) -> Vec<ConservationRatio> {
+) -> Result<Vec<ConservationRatio>, SpectralError> {
+    check_attribute(lap, attribute)?;
     (0..eigen.eigenvalues.len())
-        .map(|k| ConservationRatio {
-            eigenvector_index: k,
-            eigenvalue: eigen.eigenvalues[k],
-            ratio: conservation_ratio(eigen, attribute, k),
-            attribute_name: attribute_name.to_string(),
+        .map(|k| {
+            let ratio = match conservation_ratio(lap, eigen, attribute, k) {
+                Ok(r) => Some(r),
+                Err(SpectralError::NotKnown(_)) => None,
+                Err(e) => return Err(e),
+            };
+            Ok(ConservationRatio {
+                eigenvector_index: k,
+                eigenvalue: eigen.eigenvalues[k],
+                ratio,
+                attribute_name: attribute_name.to_string(),
+            })
         })
         .collect()
 }
 
 /// Detect anomalies: vertices where eigenvector component deviates significantly.
-/// Uses z-score based detection on the Fiedler vector (eigenvector 1, the second smallest).
+/// Z-scores of every eigenvector after the first; repeated eigenvalues are
+/// skipped. A z-score cannot exceed `sqrt(n - 1)`, so with a threshold of 2
+/// nothing can be reported for five vertices or fewer.
 pub fn detect_anomalies<V, A>(
     graph: &TensionGraph<V, A>,
     eigen: &EigenDecomposition,
     threshold: f64,
-) -> Vec<Anomaly>
+) -> Result<Vec<Anomaly>, SpectralError>
 where
     V: Clone + Eq + Hash,
     A: Clone,
 {
     let n = graph.vertex_count();
-    if n == 0 || eigen.eigenvectors.is_empty() {
-        return vec![];
+    if !(threshold.is_finite() && threshold >= 0.0) {
+        return Err(SpectralError::InvalidInput(
+            "threshold must be finite and not negative",
+        ));
+    }
+    if n == 0
+        || eigen.eigenvectors.len() != eigen.eigenvalues.len()
+        || eigen.eigenvectors.iter().any(|v| v.len() != n)
+    {
+        return Err(SpectralError::InvalidInput(
+            "decomposition does not match the graph",
+        ));
     }
 
     let mut anomalies = Vec::new();
 
     // Check each significant eigenvector (skip eigenvalue 0 — constant vector)
     for k in 1..eigen.eigenvectors.len().min(n) {
+        if repeated(eigen, k) {
+            continue;
+        }
         let phi = &eigen.eigenvectors[k];
         let mean = phi.iter().sum::<f64>() / n as f64;
         let std = {
@@ -85,7 +141,7 @@ where
             var.sqrt()
         };
 
-        if std < 1e-15 {
+        if std < 1e-10 {
             continue;
         }
 
@@ -109,7 +165,7 @@ where
         }
     }
 
-    anomalies
+    Ok(anomalies)
 }
 
 /// Compute spectral fingerprint from eigendecomposition.
@@ -167,7 +223,7 @@ pub fn spectral_fingerprint(eigen: &EigenDecomposition) -> SpectralFingerprint {
         0.0
     };
 
-    let effective_dim = entropy.exp();
+    let effective_dim = if total > 1e-15 { entropy.exp() } else { 0.0 };
 
     // Gap profile
     let gaps: Vec<f64> = evals.windows(2).map(|w| w[1] - w[0]).collect();
@@ -181,16 +237,11 @@ pub fn spectral_fingerprint(eigen: &EigenDecomposition) -> SpectralFingerprint {
     }
 }
 
-/// Approximate Cheeger constant from spectral gap (λ₂).
-/// Cheeger inequality: λ₂/2 ≤ h ≤ √(2λ₂).
-/// We use λ₂/2 as a lower bound approximation.
-pub fn cheeger_constant(eigen: &EigenDecomposition) -> f64 {
-    if eigen.eigenvalues.len() < 2 {
-        return 0.0;
-    }
-    // λ₂ is the second smallest eigenvalue (index 1 after sorting)
-    let lambda2 = eigen.eigenvalues[1];
-    lambda2 / 2.0
+/// Lower bound `lambda_2 / 2` on the Cheeger constant of the graph the
+/// Laplacian was built from: cut weight over vertex count of the smaller side
+/// (unnormalized), or over its degree sum (normalized). `None` below two values.
+pub fn cheeger_lower_bound(eigen: &EigenDecomposition) -> Option<f64> {
+    eigen.eigenvalues.get(1).map(|l| l.max(0.0) / 2.0)
 }
 
 /// Suggest corrections for detected anomalies.
@@ -203,9 +254,13 @@ where
 
     // Look at edges incident to the anomalous vertex
     let vi = anomaly.vertex_index;
-    if vi < graph.adjacency.len() {
+    if vi >= graph.vertex_count() || vi >= graph.adjacency.len() {
+        return fixes;
+    }
+    {
         let neighbors = &graph.adjacency[vi];
-        if neighbors.is_empty() {
+        let has_incoming = graph.adjacency.iter().flatten().any(|(j, _)| *j == vi);
+        if neighbors.is_empty() && !has_incoming {
             fixes.push(Fix {
                 description: format!("Vertex {} is isolated — consider adding edges", vi),
                 confidence: 0.8,
@@ -249,67 +304,35 @@ where
     fixes
 }
 
-/// Full analysis pipeline: graph → Laplacian → eigendecomposition → report.
-pub fn analyze<V, A>(graph: &TensionGraph<V, A>, attribute_name: &str) -> ConservationReport
+/// Full analysis: graph, unnormalized Laplacian, eigendecomposition, report.
+///
+/// If the graph has no attribute of this name, that is an error.
+pub fn analyze<V, A>(
+    graph: &TensionGraph<V, A>,
+    attribute_name: &str,
+) -> Result<ConservationReport, SpectralError>
 where
     V: Clone + Eq + Hash,
     A: Clone + Into<f64>,
 {
-    let n = graph.vertex_count();
-    if n == 0 {
-        return ConservationReport {
-            ratios: vec![],
-            anomalies: vec![],
-            spectral_gap: 0.0,
-            cheeger_constant: 0.0,
-            fingerprint: SpectralFingerprint {
-                eigenvalue_histogram: vec![],
-                spectral_entropy: 0.0,
-                effective_dimension: 0.0,
-                gap_profile: vec![],
-                conservation_profile: vec![],
-            },
-        };
-    }
-
-    // Build Laplacian from graph adjacency
     let lap =
-        crate::laplacian::build_laplacian_from_graph(graph, crate::LaplacianType::Unnormalized);
-
-    // Full eigendecomposition
-    let eigen = crate::eigen::eigendecompose(&lap);
-
-    // Get attribute or use uniform
+        crate::laplacian::build_laplacian_from_graph(graph, crate::LaplacianType::Unnormalized)?;
+    let eigen = crate::eigen::eigendecompose(&lap)?;
     let attribute = graph
         .vertex_attributes
         .get(attribute_name)
-        .cloned()
-        .unwrap_or_else(|| vec![1.0; n]);
+        .ok_or(SpectralError::InvalidInput("no attribute of that name"))?;
 
-    let ratios = conservation_ratios(&eigen, &attribute, attribute_name);
-
-    // Spectral gap = largest gap between consecutive eigenvalues
-    let spectral_gap = if eigen.eigenvalues.len() >= 2 {
-        eigen
-            .eigenvalues
-            .windows(2)
-            .map(|w| w[1] - w[0])
-            .fold(f64::NEG_INFINITY, f64::max)
-    } else {
-        0.0
-    };
-
-    let cheeger = cheeger_constant(&eigen);
-    let anomalies = detect_anomalies(graph, &eigen, 2.0);
-
+    let ratios = conservation_ratios(&lap, &eigen, attribute, attribute_name)?;
+    let anomalies = detect_anomalies(graph, &eigen, 2.0)?;
     let mut fingerprint = spectral_fingerprint(&eigen);
     fingerprint.conservation_profile = ratios.iter().map(|r| r.ratio).collect();
 
-    ConservationReport {
+    Ok(ConservationReport {
         ratios,
         anomalies,
-        spectral_gap,
-        cheeger_constant: cheeger,
+        spectral_gap: eigen.eigenvalues.get(1).copied(),
+        cheeger_lower_bound: cheeger_lower_bound(&eigen),
         fingerprint,
-    }
+    })
 }

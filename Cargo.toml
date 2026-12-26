@@ -1,13 +1,14 @@
 [package]
 name = "conservation-spectral-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["SuperInstance"]
-description = "Spectral analysis of tension graphs for anomaly detection, fingerprinting, and structural health"
+description = "Spectral analysis of weighted graphs: Laplacians, eigenvalues, attribute smoothness and outliers"
 license = "MIT"
 repository = "https://github.com/SuperInstance/conservation-spectral-core"
 keywords = ["spectral", "graph", "laplacian", "conservation", "eigenvalue"]
 categories = ["mathematics", "science", "data-structures"]
+exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/"]
 
 [dependencies]
 nalgebra = "0.33"

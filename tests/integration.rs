@@ -43,7 +43,7 @@ fn test_build_graph() {
 #[test]
 fn test_build_laplacian() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
     assert_eq!(lap.num_vertices, 5);
 
     // Laplacian should have row sums = 0
@@ -66,7 +66,8 @@ fn test_build_laplacian() {
 #[test]
 fn test_normalized_laplacian() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::SymmetricNormalized);
+    let lap =
+        laplacian::build_laplacian_from_graph(&g, LaplacianType::SymmetricNormalized).unwrap();
     assert!(lap.normalized);
     assert_eq!(lap.num_vertices, 5);
 }
@@ -74,8 +75,8 @@ fn test_normalized_laplacian() {
 #[test]
 fn test_eigendecomposition() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
 
     assert_eq!(eigen.eigenvalues.len(), 5);
     assert_eq!(eigen.eigenvectors.len(), 5);
@@ -105,17 +106,17 @@ fn test_eigendecomposition() {
 #[test]
 fn test_conservation_ratios() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
     let attribute = vec![0.2, 0.5, 0.7, 0.3, 0.6];
-    let ratios = conservation::conservation_ratios(&eigen, &attribute, "tension");
+    let ratios = conservation::conservation_ratios(&lap, &eigen, &attribute, "tension").unwrap();
 
     assert_eq!(ratios.len(), 5);
     // All ratios should be non-negative (variance / |eigenvalue|)
     for ratio in &ratios {
         assert!(
-            ratio.ratio >= -1e-10,
-            "Negative conservation ratio: {}",
+            ratio.ratio.unwrap_or(0.0) >= -1e-10,
+            "Negative conservation ratio: {:?}",
             ratio.ratio
         );
     }
@@ -124,8 +125,8 @@ fn test_conservation_ratios() {
 #[test]
 fn test_spectral_fingerprint() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
     let fp = conservation::spectral_fingerprint(&eigen);
 
     // Should have gap profile (n-1 gaps)
@@ -139,9 +140,9 @@ fn test_spectral_fingerprint() {
 #[test]
 fn test_cheeger_constant() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
-    let h = conservation::cheeger_constant(&eigen);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
+    let h = conservation::cheeger_lower_bound(&eigen).unwrap();
 
     // Cheeger constant should be non-negative
     assert!(h >= 0.0, "Cheeger constant = {} (should be >= 0)", h);
@@ -171,11 +172,11 @@ fn test_anomaly_detection() {
     g.add_edge("D".to_string(), "E".to_string(), 1.0);
     g.add_edge("E".to_string(), "D".to_string(), 1.0);
 
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
 
     // No anomalies in a clean symmetric chain
-    let anomalies = conservation::detect_anomalies(&g, &eigen, 2.0);
+    let anomalies = conservation::detect_anomalies(&g, &eigen, 2.0).unwrap();
     // Clean graph should have few or no anomalies
     assert!(
         anomalies.len() <= 2,
@@ -186,9 +187,9 @@ fn test_anomaly_detection() {
     // Now add a "wrong" transition that breaks symmetry
     g.add_edge("A".to_string(), "E".to_string(), 5.0);
 
-    let lap2 = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen2 = eigen::eigendecompose(&lap2);
-    let anomalies2 = conservation::detect_anomalies(&g, &eigen2, 1.5);
+    let lap2 = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen2 = eigen::eigendecompose(&lap2).unwrap();
+    let anomalies2 = conservation::detect_anomalies(&g, &eigen2, 1.5).unwrap();
 
     // The anomalous transition should trigger more anomalies
     assert!(
@@ -207,21 +208,23 @@ fn test_tracker() {
             0.0, 0.5, 0.5, 0.0, 0.0, 0.3, 0.0, 0.4, 0.3, 0.0, 0.0, 0.5, 0.0, 0.3, 0.2, 0.4, 0.0,
             0.3, 0.0, 0.3, 0.5, 0.0, 0.0, 0.3, 0.2,
         ];
-        tracker.feed(tracker::Observation {
-            transitions,
-            attribute: Some(vec![1.0, 2.0, 3.0, 2.0, 1.0]),
-            num_vertices: 5,
-        });
+        tracker
+            .feed(tracker::Observation {
+                transitions,
+                attribute: Some(vec![1.0, 2.0, 3.0, 2.0, 1.0]),
+                num_vertices: 5,
+            })
+            .unwrap();
     }
 
     // Should have history
     assert!(!tracker.current_ratios().is_empty());
 
     // Check baseline is established
-    assert!(!tracker.baseline().is_empty());
+    assert!(tracker.baseline().is_some());
 
     // No alert yet (consistent observations)
-    let alert = tracker.check();
+    let alert = tracker.check().unwrap();
     assert!(alert.is_none(), "Unexpected alert: {:?}", alert);
 
     // Now feed a very different (degraded) observation
@@ -230,11 +233,13 @@ fn test_tracker() {
         0.95, 0.05, 0.0, 0.0, 0.0, 0.0, 0.95, 0.05, 0.0, 0.0, 0.0, 0.0, 0.95, 0.05, 0.0, 0.0, 0.0,
         0.0, 0.95, 0.05, 0.05, 0.0, 0.0, 0.0, 0.95,
     ];
-    tracker.feed(tracker::Observation {
-        transitions: bad_transitions,
-        attribute: Some(vec![1.0, 2.0, 3.0, 2.0, 1.0]),
-        num_vertices: 5,
-    });
+    tracker
+        .feed(tracker::Observation {
+            transitions: bad_transitions,
+            attribute: Some(vec![1.0, 2.0, 3.0, 2.0, 1.0]),
+            num_vertices: 5,
+        })
+        .unwrap();
 
     // The tracker should have registered the observation
     assert_eq!(tracker.current_ratios().len(), 6);
@@ -244,7 +249,7 @@ fn test_tracker() {
 fn test_power_iteration() {
     // Test on a simple 3x3 symmetric matrix
     let matrix = vec![2.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0];
-    let (eigenvalue, eigenvector) = eigen::power_iteration(&matrix, 3, 100, 1e-10);
+    let (eigenvalue, eigenvector) = eigen::power_iteration(&matrix, 3, 100, 1e-10).unwrap();
 
     // Largest eigenvalue should be 4 (for this matrix)
     assert!(
@@ -261,13 +266,13 @@ fn test_power_iteration() {
 #[test]
 fn test_lanczos_returns_results() {
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
 
     // Get reference eigenvalues from Jacobi (full eigendecomposition)
-    let ref_eigen = eigen::eigendecompose(&lap);
+    let ref_eigen = eigen::eigendecompose(&lap).unwrap();
 
     // Lanczos should return k eigenvalues matching Jacobi
-    let result = eigen::lanczos_iteration(&lap.matrix, 5, 5, 20);
+    let result = eigen::lanczos_iteration(&lap.matrix, 5, 5, 20).unwrap();
     assert_eq!(result.eigenvalues.len(), 5);
 
     // All eigenvalues should be non-negative (PSD matrix)
@@ -303,11 +308,11 @@ fn test_lanczos_returns_results() {
 #[test]
 fn test_full_analysis() {
     let g = build_chord_graph();
-    let report = conservation::analyze(&g, "tension");
+    let report = conservation::analyze(&g, "tension").unwrap();
 
     assert!(!report.ratios.is_empty());
-    assert!(report.spectral_gap >= 0.0);
-    assert!(report.cheeger_constant >= 0.0);
+    assert!(report.spectral_gap.unwrap() >= 0.0);
+    assert!(report.cheeger_lower_bound.unwrap() >= 0.0);
     assert!(!report.fingerprint.gap_profile.is_empty());
 }
 
@@ -325,9 +330,9 @@ fn test_suggest_correction() {
     // Add an anomalous edge
     g.add_edge("X".to_string(), "Z".to_string(), 10.0);
 
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
-    let anomalies = conservation::detect_anomalies(&g, &eigen, 1.5);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
+    let anomalies = conservation::detect_anomalies(&g, &eigen, 1.5).unwrap();
 
     if let Some(anomaly) = anomalies.first() {
         let fixes = conservation::suggest_correction(&g, anomaly);
@@ -339,8 +344,8 @@ fn test_suggest_correction() {
 fn test_eigenvalue_semidefinite() {
     // Property: all Laplacian eigenvalues should be >= 0
     let g = build_chord_graph();
-    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized);
-    let eigen = eigen::eigendecompose(&lap);
+    let lap = laplacian::build_laplacian_from_graph(&g, LaplacianType::Unnormalized).unwrap();
+    let eigen = eigen::eigendecompose(&lap).unwrap();
 
     for (i, &ev) in eigen.eigenvalues.iter().enumerate() {
         assert!(

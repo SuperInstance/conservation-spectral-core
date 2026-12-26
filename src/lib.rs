@@ -6,6 +6,36 @@ pub mod eigen;
 pub mod laplacian;
 pub mod tracker;
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
+/// Largest graph accepted. The matrices are dense, so memory grows with the square.
+pub const MAX_VERTICES: usize = 4096;
+
+/// Why a result could not be computed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpectralError {
+    /// The input is empty, the wrong shape, not finite, negative or too large.
+    InvalidInput(&'static str),
+    /// The quantity is not defined for this input.
+    NotKnown(&'static str),
+    /// The eigenvalue iteration did not finish.
+    NoConvergence,
+}
+
+impl std::fmt::Display for SpectralError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidInput(s) => write!(f, "invalid input: {s}"),
+            Self::NotKnown(s) => write!(f, "not known: {s}"),
+            Self::NoConvergence => write!(f, "eigenvalue iteration did not converge"),
+        }
+    }
+}
+
+impl std::error::Error for SpectralError {}
+
 // ── Core Types ──────────────────────────────────────────────────────────────
 
 /// Generic weighted graph with vertex attributes.
@@ -40,7 +70,7 @@ where
         Self {
             vertices: Vec::with_capacity(n),
             vertex_index: HashMap::with_capacity(n),
-            adjacency: vec![Vec::new(); n],
+            adjacency: Vec::with_capacity(n),
             vertex_attributes: HashMap::new(),
             directed: true,
         }
@@ -144,7 +174,8 @@ pub struct EigenDecomposition {
 pub struct ConservationRatio {
     pub eigenvector_index: usize,
     pub eigenvalue: f64,
-    pub ratio: f64,
+    /// `None` when not defined, see `conservation::conservation_ratio`.
+    pub ratio: Option<f64>,
     pub attribute_name: String,
 }
 
@@ -167,6 +198,7 @@ pub struct Anomaly {
 #[derive(Debug, Clone)]
 pub struct Fix {
     pub description: String,
+    /// A fixed rank for the kind of suggestion, not a probability.
     pub confidence: f64,
     pub suggested_weight: Option<f64>,
     pub edge: Option<(usize, usize)>,
@@ -178,14 +210,16 @@ pub struct SpectralFingerprint {
     pub spectral_entropy: f64,
     pub effective_dimension: f64,
     pub gap_profile: Vec<f64>,
-    pub conservation_profile: Vec<f64>,
+    pub conservation_profile: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ConservationReport {
     pub ratios: Vec<ConservationRatio>,
     pub anomalies: Vec<Anomaly>,
-    pub spectral_gap: f64,
-    pub cheeger_constant: f64,
+    /// The second smallest Laplacian eigenvalue; `None` below two vertices.
+    pub spectral_gap: Option<f64>,
+    /// `spectral_gap / 2`, a lower bound on the Cheeger constant, not its value.
+    pub cheeger_lower_bound: Option<f64>,
     pub fingerprint: SpectralFingerprint,
 }

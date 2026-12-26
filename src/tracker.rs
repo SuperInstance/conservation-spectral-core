@@ -1,11 +1,11 @@
-use crate::conservation;
+use crate::{conservation, SpectralError};
 
 /// An observation to feed into the tracker.
 #[derive(Debug, Clone)]
 pub struct Observation {
     /// Transition matrix as flat row-major (n*n)
     pub transitions: Vec<f64>,
-    /// Optional attribute vector
+    /// One value per vertex. Required: without it there is nothing to measure.
     pub attribute: Option<Vec<f64>>,
     /// Number of vertices
     pub num_vertices: usize,
@@ -24,69 +24,64 @@ pub struct ConservationTracker {
     pub window_size: usize,
     pub history: Vec<f64>,
     observations: Vec<Observation>,
-    baseline_ratios: Vec<f64>,
+    baseline: Option<f64>,
     threshold: f64,
 }
 
 impl ConservationTracker {
+    /// A window below 3 is raised to 3, the fewest that can be compared.
     pub fn new(window_size: usize, threshold: f64) -> Self {
         Self {
-            window_size,
-            history: Vec::with_capacity(window_size),
-            observations: Vec::with_capacity(window_size),
-            baseline_ratios: Vec::new(),
+            window_size: window_size.max(3),
+            history: Vec::new(),
+            observations: Vec::new(),
+            baseline: None,
             threshold,
         }
     }
 
-    /// Feed a new observation. Computes conservation ratios and checks for alerts.
-    pub fn feed(&mut self, obs: Observation) {
-        let n = obs.num_vertices;
-        if n == 0 {
-            return;
-        }
-
-        // Build Laplacian and decompose
+    /// Feed an observation. Its value is `sum w_ij (a_i - a_j)^2 / sum a_i^2`
+    /// for the attribute `a`; low means conserved. A rejected observation
+    /// changes nothing.
+    pub fn feed(&mut self, obs: Observation) -> Result<(), SpectralError> {
         let lap = crate::laplacian::build_laplacian(
             &obs.transitions,
-            n,
+            obs.num_vertices,
             |_, _| 1.0,
             crate::LaplacianType::Unnormalized,
-        );
-        let eigen = crate::eigen::eigendecompose(&lap);
+        )?;
+        let attribute = obs
+            .attribute
+            .as_deref()
+            .ok_or(SpectralError::InvalidInput("observation has no attribute"))?;
+        conservation::check_attribute(&lap, attribute)?;
+        let value = conservation::edge_variation(&lap, attribute)
+            .ok_or(SpectralError::NotKnown("attribute is zero"))?;
 
-        // Compute aggregate conservation (mean of conservation ratios for attribute)
-        let attribute = obs.attribute.clone().unwrap_or_else(|| vec![1.0; n]);
-        let ratios: Vec<f64> = (0..eigen.eigenvalues.len())
-            .map(|k| conservation::conservation_ratio(&eigen, &attribute, k))
-            .collect();
-
-        let mean_ratio = if ratios.is_empty() {
-            0.0
-        } else {
-            ratios.iter().sum::<f64>() / ratios.len() as f64
-        };
-
-        // Store
-        self.history.push(mean_ratio);
+        self.history.push(value);
         self.observations.push(obs);
-
-        // Establish baseline from first observations
-        if self.baseline_ratios.is_empty() && self.history.len() >= 3 {
-            self.baseline_ratios = ratios.clone();
+        if self.baseline.is_none() && self.history.len() >= 3 {
+            self.baseline = Some(value);
         }
-
-        // Trim to window
-        while self.history.len() > self.window_size {
+        while self.history.len() > self.window_size.max(3) {
             self.history.remove(0);
-            self.observations.remove(0);
+            if !self.observations.is_empty() {
+                self.observations.remove(0);
+            }
         }
+        Ok(())
     }
 
     /// Check if conservation has dropped below threshold. Returns alert if so.
-    pub fn check(&self) -> Option<Alert> {
+    /// `Ok(None)` means no jump. Too little history is `NotKnown`, not a pass.
+    pub fn check(&self) -> Result<Option<Alert>, SpectralError> {
         if self.history.len() < 3 {
-            return None;
+            return Err(SpectralError::NotKnown("fewer than three observations"));
+        }
+        if !(self.threshold.is_finite() && self.threshold >= 0.0)
+            || self.history.iter().any(|x| !x.is_finite())
+        {
+            return Err(SpectralError::InvalidInput("threshold or history"));
         }
 
         let recent = &self.history;
@@ -99,7 +94,7 @@ impl ConservationTracker {
         // Conservation DROPPED means the ratio INCREASED (higher variance = less conserved)
         let increase = recent_val - historical_mean;
         if increase > self.threshold * historical_mean.abs().max(1e-10) {
-            return Some(Alert {
+            return Ok(Some(Alert {
                 message: format!(
                     "Conservation degraded: ratio jumped from {:.4} to {:.4} ({:.1}% increase)",
                     historical_mean,
@@ -108,14 +103,15 @@ impl ConservationTracker {
                 ),
                 conservation_ratios: recent.clone(),
                 dropped_by: increase,
-            });
+            }));
         }
 
-        None
+        Ok(None)
     }
 
-    pub fn baseline(&self) -> &[f64] {
-        &self.baseline_ratios
+    /// The value of the third accepted observation.
+    pub fn baseline(&self) -> Option<f64> {
+        self.baseline
     }
 
     pub fn current_ratios(&self) -> &[f64] {
@@ -125,6 +121,6 @@ impl ConservationTracker {
     pub fn reset(&mut self) {
         self.history.clear();
         self.observations.clear();
-        self.baseline_ratios.clear();
+        self.baseline = None;
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "conservation-spectral-core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["SuperInstance"]
 description = "Spectral analysis of weighted graphs: Laplacians, eigenvalues, attribute smoothness and outliers"
